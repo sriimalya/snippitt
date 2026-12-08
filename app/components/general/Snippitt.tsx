@@ -13,6 +13,7 @@ import ToggleSaveButton from "./ToggleSaveButton";
 import ShareActionButton from "./ShareActionButton";
 import { env } from "@/lib/env";
 import { MediaRenderer } from "./MediaRenderer";
+import { stripHtmlToText } from "@/lib/richtext-utils";
 
 // const DEFAULT_COVER_IMAGE = "/assets/default.svg";
 
@@ -172,9 +173,11 @@ flex flex-col sm:flex-row gap-4 sm:gap-2 p-2 group"
               {post.title}
             </Link>
 
-            <p className="text-sm text-gray-500 line-clamp-2 mt-1">
-              {post.description}
-            </p>
+            {stripHtmlToText(post.description) && (
+              <p className="text-sm text-gray-500 line-clamp-2 mt-1">
+                {stripHtmlToText(post.description)}
+              </p>
+            )}
           </div>
 
           {/* Engagement Row */}
@@ -352,9 +355,11 @@ flex flex-col sm:flex-row gap-4 sm:gap-2 p-2 group"
           </h3>
         </Link>
 
-        <p className="text-sm text-gray-500 line-clamp-1 leading-relaxed mb-4">
-          {post.description}
-        </p>
+        {stripHtmlToText(post.description) && (
+          <p className="text-sm text-gray-500 line-clamp-1 leading-relaxed mb-4">
+            {stripHtmlToText(post.description)}
+          </p>
+        )}
 
         <div className="min-h-[28px] flex flex-wrap gap-2 mb-4">
           {post.tags.slice(0, 2).map((tag) => (

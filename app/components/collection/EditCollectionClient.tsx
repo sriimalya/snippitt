@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useRef } from "react";
+import React, { useState, useRef, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import {
   Camera,
@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import Image from "next/image";
-import { generatePresignedUrlAction } from "@/actions/upload";
+import { uploadFileToS3 } from "@/lib/client-upload";
 import { updateCollection } from "@/actions/collection/updateCollection";
 import { deleteCollection } from "@/actions/collection/deleteCollection";
 import { removePostFromCollection } from "@/actions/collection";
@@ -68,6 +68,18 @@ const EditCollectionClient = ({
   const [isRedirecting, setIsRedirecting] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState(initialCollection.coverImage);
+  const [uploadedCoverUrl, setUploadedCoverUrl] = useState<string | null>(null);
+  const uploadPromiseRef = useRef<Promise<string> | null>(null);
+  const uploadAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      uploadAbortRef.current?.abort();
+      if (previewUrl && previewUrl.startsWith("blob:")) {
+        URL.revokeObjectURL(previewUrl);
+      }
+    };
+  }, [previewUrl]);
   const [formData, setFormData] = useState({
     collectionId: initialCollection.id,
     name: initialCollection.name,
@@ -106,8 +118,31 @@ const EditCollectionClient = ({
     if (!file) return;
     if (file.size > 2 * 1024 * 1024)
       return toast.error("Image must be less than 2MB");
+
+    uploadAbortRef.current?.abort();
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
+
+    if (previewUrl && previewUrl.startsWith("blob:")) {
+      URL.revokeObjectURL(previewUrl);
+    }
+
     setSelectedFile(file);
     setPreviewUrl(URL.createObjectURL(file));
+    setUploadedCoverUrl(null);
+
+    const p = uploadFileToS3(file, controller.signal)
+      .then((fileUrl) => {
+        setUploadedCoverUrl(fileUrl);
+        return fileUrl;
+      })
+      .catch((err) => {
+        if (err?.name !== "AbortError") {
+          toast.error("Cover image upload failed. Please try selecting it again.");
+        }
+        throw err;
+      });
+    uploadPromiseRef.current = p;
   };
 
   const handleSave = async () => {
@@ -115,18 +150,13 @@ const EditCollectionClient = ({
     let finalCoverUrl = formData.coverImage;
     try {
       if (selectedFile) {
-        const res = await generatePresignedUrlAction({
-          fileName: selectedFile.name,
-          fileType: selectedFile.type,
-        });
-        if (!res.success || !res.data) throw new Error(res.message);
-        const uploadRes = await fetch(res.data.uploadUrl, {
-          method: "PUT",
-          body: selectedFile,
-          headers: { "Content-Type": selectedFile.type },
-        });
-        if (!uploadRes.ok) throw new Error("Upload failed");
-        finalCoverUrl = res.data.fileUrl;
+        if (uploadedCoverUrl) {
+          finalCoverUrl = uploadedCoverUrl;
+        } else if (uploadPromiseRef.current) {
+          finalCoverUrl = await uploadPromiseRef.current;
+        } else {
+          finalCoverUrl = await uploadFileToS3(selectedFile);
+        }
       }
       const res = await updateCollection({
         ...formData,

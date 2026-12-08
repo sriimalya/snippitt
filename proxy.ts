@@ -20,6 +20,7 @@ export async function proxy(request: NextRequest) {
     "/privacy",
     "/terms",
     "/cookies",
+    "/create-post"
   ];
   const isPublicRoute = publicRoutes.some(
     (route) => pathname === route || pathname.startsWith(route + "/"),

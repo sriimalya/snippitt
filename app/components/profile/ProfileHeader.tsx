@@ -20,7 +20,7 @@ import {
 } from "lucide-react";
 import FollowButton from "@/app/components/general/FollowButton";
 import { updateUserProfile } from "@/actions/user/updateUserProfile";
-import { generatePresignedUrlAction } from "@/actions/upload";
+import { uploadFileToS3 } from "@/lib/client-upload";
 import { toast } from "sonner";
 import Link from "next/link";
 
@@ -77,16 +77,53 @@ export default function ProfileHeader({
   const [tempAvatarPreview, setTempAvatarPreview] = useState<string | null>(
     null,
   );
+  const [uploadedAvatarUrl, setUploadedAvatarUrl] = useState<string | null>(
+    null,
+  );
+  const avatarUploadPromiseRef = useRef<Promise<string> | null>(null);
+  const avatarAbortRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    return () => {
+      avatarAbortRef.current?.abort();
+      if (tempAvatarPreview && tempAvatarPreview.startsWith("blob:")) {
+        URL.revokeObjectURL(tempAvatarPreview);
+      }
+    };
+  }, [tempAvatarPreview]);
 
   const handleAvatarSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     if (file.size > 2 * 1024 * 1024)
       return toast.error("Avatar must be under 2MB");
+
+    avatarAbortRef.current?.abort();
+    const controller = new AbortController();
+    avatarAbortRef.current = controller;
+
+    if (tempAvatarPreview && tempAvatarPreview.startsWith("blob:")) {
+      URL.revokeObjectURL(tempAvatarPreview);
+    }
+
     const localUrl = URL.createObjectURL(file);
     setTempAvatarPreview(localUrl);
     setTempAvatarFile(file);
+    setUploadedAvatarUrl(null);
+
+    const p = uploadFileToS3(file, controller.signal)
+      .then((fileUrl) => {
+        setUploadedAvatarUrl(fileUrl);
+        return fileUrl;
+      })
+      .catch((err) => {
+        if (err?.name !== "AbortError") {
+          toast.error("Avatar upload failed. Please try selecting it again.");
+        }
+        throw err;
+      });
+    avatarUploadPromiseRef.current = p;
   };
 
   const handleCancelEdit = () => {
@@ -96,9 +133,12 @@ export default function ProfileHeader({
       bio: profileData.bio || "",
       avatar: profileData.avatar || "",
     });
+    avatarAbortRef.current?.abort();
     if (tempAvatarPreview) URL.revokeObjectURL(tempAvatarPreview);
     setTempAvatarFile(null);
     setTempAvatarPreview(null);
+    setUploadedAvatarUrl(null);
+    avatarUploadPromiseRef.current = null;
   };
 
   const handleSaveProfile = async () => {
@@ -106,28 +146,18 @@ export default function ProfileHeader({
     let avatarUrl = editData.avatar;
     try {
       if (tempAvatarFile) {
-        const toastId = toast.loading("Uploading avatar...");
-        const result = await generatePresignedUrlAction({
-          fileName: tempAvatarFile.name,
-          fileType: tempAvatarFile.type,
-        });
-        if (!result.success || !result.data) {
-          toast.error(result.message || "Failed to get upload URL", {
-            id: toastId,
-          });
-          throw new Error(result.message);
+        if (uploadedAvatarUrl) {
+          avatarUrl = uploadedAvatarUrl;
+        } else if (avatarUploadPromiseRef.current) {
+          avatarUrl = await avatarUploadPromiseRef.current;
+        } else {
+          avatarUrl = await uploadFileToS3(tempAvatarFile);
         }
-        const uploadRes = await fetch(result.data.uploadUrl, {
-          method: "PUT",
-          body: tempAvatarFile,
-          headers: { "Content-Type": tempAvatarFile.type },
-        });
-        if (!uploadRes.ok) throw new Error("Upload failed");
-        avatarUrl = result.data.fileUrl;
-        toast.success("Avatar uploaded!", { id: toastId });
         if (tempAvatarPreview) URL.revokeObjectURL(tempAvatarPreview);
         setTempAvatarFile(null);
         setTempAvatarPreview(null);
+        setUploadedAvatarUrl(null);
+        avatarUploadPromiseRef.current = null;
       }
       const res = await updateUserProfile({
         username: editData.username,

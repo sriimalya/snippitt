@@ -27,23 +27,18 @@ import {
 import LikeButton from "@/app/components/general/LikeButton";
 import ToggleSaveButton from "@/app/components/general/ToggleSaveButton";
 import CommentSection from "../comment/CommentSection";
+import { RichTextRenderer } from "../general/RichTextRenderer";
 import AddCollectionButton from "../general/AddCollectionButton";
 import DeleteSnippitButton from "../general/DeleteSnippitButton";
 import ShareActionButton from "../general/ShareActionButton";
 import { env } from "@/lib/env";
+import { isVideoUrl } from "@/lib/aws_s3";
 
 const DEFAULT_IMAGE = "/assets/default.svg";
 
 /** Returns a valid img src — falls back to default for null, undefined, or empty string. */
 const safeSrc = (url: string | null | undefined) =>
   url && url.trim() !== "" ? url : DEFAULT_IMAGE;
-
-/** Detects if URL is a video based on file extension (ignores query params) */
-const isVideoUrl = (url: string | null | undefined): boolean => {
-  if (!url) return false;
-  const cleanUrl = url.split("?")[0];
-  return /\.(mp4|webm|avi|mov|mkv|flv)$/i.test(cleanUrl);
-};
 
 /** Detects if URL is an image based on file extension */
 const isImageUrl = (url: string | null | undefined): boolean => {
@@ -590,9 +585,7 @@ const PostDetailClient = ({ post, currentUserId }: any) => {
                 {post.title}
               </h1>
               {post.description && (
-                <p className="text-sm text-gray-500 leading-relaxed">
-                  {post.description}
-                </p>
+                <RichTextRenderer content={post.description} />
               )}
             </div>
 
