@@ -72,6 +72,7 @@ export async function generatePresignedUrlAction(
       "video/mp4",
       "video/avi",
       "video/mov",
+      "video/quicktime",
       "video/wmv",
       "video/webm",
     ];

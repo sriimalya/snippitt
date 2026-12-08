@@ -27,6 +27,7 @@ import {
 import LikeButton from "@/app/components/general/LikeButton";
 import ToggleSaveButton from "@/app/components/general/ToggleSaveButton";
 import CommentSection from "../comment/CommentSection";
+import { RichTextRenderer } from "../general/RichTextRenderer";
 import AddCollectionButton from "../general/AddCollectionButton";
 import DeleteSnippitButton from "../general/DeleteSnippitButton";
 import ShareActionButton from "../general/ShareActionButton";
@@ -590,9 +591,7 @@ const PostDetailClient = ({ post, currentUserId }: any) => {
                 {post.title}
               </h1>
               {post.description && (
-                <p className="text-sm text-gray-500 leading-relaxed">
-                  {post.description}
-                </p>
+                <RichTextRenderer content={post.description} />
               )}
             </div>
 

@@ -6,6 +6,8 @@ import prisma from "@/lib/prisma";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth-providers";
 import type { Post } from "@/schemas/post";
+import { POST_LIMITS } from "@/schemas/post";
+import { sanitizeRichText } from "@/lib/richtext";
 import { Category, Visibility } from "@/app/generated/prisma/enums";
 import {
   processUploadLink,
@@ -15,8 +17,8 @@ import {
 
 // Schema for image data in update
 const UpdateImageSchema = z.object({
-  url: z.string(),
-  description: z.string().optional().default(""),
+  url: z.string().min(1),
+  description: z.string().max(POST_LIMITS.IMAGE_DESCRIPTION_MAX).optional().default(""),
   isCover: z.boolean().default(false),
   existingImageId: z.string().optional(),
 });
@@ -24,13 +26,25 @@ const UpdateImageSchema = z.object({
 // Schema for update post
 const UpdatePostSchema = z.object({
   id: z.string(),
-  title: z.string().min(1, "Title is required"),
-  description: z.string().min(1, "Description is required"),
-  category: z.nativeEnum(Category),
-  tags: z.array(z.string().min(1)).min(1).max(10),
+  title: z
+    .string()
+    .trim()
+    .min(1, "Title is required")
+    .max(POST_LIMITS.TITLE_MAX, "Title is too long"),
+  description: z
+    .string()
+    .max(POST_LIMITS.DESCRIPTION_HTML_MAX, "Description is too long")
+    .optional()
+    .default(""),
+  category: z.nativeEnum(Category).optional().default(Category.OTHER),
+  tags: z
+    .array(z.string().trim().min(1).max(POST_LIMITS.TAG_MAX_LENGTH))
+    .max(POST_LIMITS.TAGS_MAX)
+    .optional()
+    .default([]),
   visibility: z.nativeEnum(Visibility),
   isDraft: z.boolean().default(false),
-  images: z.array(UpdateImageSchema).max(10),
+  images: z.array(UpdateImageSchema).max(POST_LIMITS.IMAGES_MAX),
 });
 
 export type UpdatePostInput = z.infer<typeof UpdatePostSchema>;
@@ -106,7 +120,7 @@ export async function updatePost(input: UpdatePostInput) {
     const processedNewImages = await Promise.all(
       newImages.map(async (img) => {
         try {
-          const finalUrl = await processUploadLink(img.url);
+          const finalUrl = await processUploadLink(img.url, userId);
           if (!finalUrl) {
             throw new Error(
               `processUploadLink returned null for URL: ${img.url}`,
@@ -131,15 +145,20 @@ export async function updatePost(input: UpdatePostInput) {
     );
 
     // 3. Upsert tags outside the transaction (avoids long-running tx)
+    const uniqueTags = Array.from(
+      new Set(tags.map((t) => t.trim().toLowerCase()).filter(Boolean)),
+    );
     const tagRecords = await Promise.all(
-      tags.map((tagName) =>
+      uniqueTags.map((tagName) =>
         prisma.tag.upsert({
-          where: { name: tagName.toLowerCase() },
+          where: { name: tagName },
           update: {},
-          create: { name: tagName.toLowerCase() },
+          create: { name: tagName },
         }),
       ),
     );
+
+    const sanitizedDescription = sanitizeRichText(description);
 
     // ─────────────────────────────────────────────────────────────────────────
     // DB Transaction — only fast writes, no S3 calls inside
@@ -158,7 +177,14 @@ export async function updatePost(input: UpdatePostInput) {
       // Update post core fields
       await tx.post.update({
         where: { id: postId, userId },
-        data: { title, description, category, visibility, isDraft, updatedAt: new Date() },
+        data: {
+          title,
+          description: sanitizedDescription,
+          category,
+          visibility,
+          isDraft,
+          updatedAt: new Date(),
+        },
       });
 
       // Replace tags

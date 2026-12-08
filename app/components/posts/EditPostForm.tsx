@@ -39,12 +39,15 @@ import { getPost } from "@/actions/posts/getPost";
 import { deletePost } from "@/actions/posts/deletePost";
 import { Category, Visibility } from "@/app/generated/prisma/enums";
 import type { Post } from "@/schemas/post";
+import { POST_LIMITS } from "@/schemas/post";
+import { stripHtmlToText } from "@/lib/richtext-utils";
 import { updatePost } from "@/actions/posts/updatePost";
 import { generatePresignedUrlAction } from "@/actions/upload";
 import { getTags, checkTagExists } from "@/actions/tags";
 import { VisibilityPanel } from "../general/VisibilityPanel";
 import { MediaPreviewModal } from "./MediaPreviewModal";
 import { DeleteModal } from "../general/DeleteModal";
+import { RichTextEditor } from "../general/RichTextEditor";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // NEW: Helper function to detect video from signed URL (without breaking existing logic)
@@ -898,12 +901,13 @@ const EditPostForm = () => {
       toast.error("Please enter a title");
       return;
     }
-    if (!formData.category) {
-      toast.error("Please select a category");
-      return;
-    }
-    if (!formData.tags.length) {
-      toast.error("Please add at least one tag");
+    if (
+      stripHtmlToText(formData.description).length >
+      POST_LIMITS.DESCRIPTION_TEXT_MAX
+    ) {
+      toast.error(
+        `Description must be ${POST_LIMITS.DESCRIPTION_TEXT_MAX.toLocaleString()} characters or fewer`,
+      );
       return;
     }
 
@@ -1212,7 +1216,7 @@ const EditPostForm = () => {
                     <div className="p-6 sm:p-8 space-y-6">
                       <Field
                         label="Title"
-                        counter={`${formData.title.length}/100`}
+                        counter={`${formData.title.length}/${POST_LIMITS.TITLE_MAX}`}
                       >
                         <div className="relative group">
                           <input
@@ -1221,7 +1225,7 @@ const EditPostForm = () => {
                             onChange={(e) =>
                               setFormData((p) => ({
                                 ...p,
-                                title: e.target.value.slice(0, 100),
+                                title: e.target.value.slice(0, POST_LIMITS.TITLE_MAX),
                               }))
                             }
                             placeholder="Give your post a title…"
@@ -1242,22 +1246,18 @@ const EditPostForm = () => {
                         </div>
                       </Field>
 
-                      <Field
-                        label="Description"
-                        counter={`${formData.description.length}/500`}
-                      >
-                        <textarea
+                      <Field label="Description">
+                        <RichTextEditor
                           value={formData.description}
-                          onChange={(e) =>
+                          onChange={(html) =>
                             setFormData((p) => ({
                               ...p,
-                              description: e.target.value.slice(0, 500),
+                              description: html,
                             }))
                           }
-                          rows={4}
                           placeholder="Describe your post — context, notes, key details…"
                           disabled={isSubmitting}
-                          className={`${inputClass()} resize-none`}
+                          maxLength={POST_LIMITS.DESCRIPTION_TEXT_MAX}
                         />
                       </Field>
 

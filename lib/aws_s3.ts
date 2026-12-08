@@ -371,6 +371,7 @@ export async function deleteFile(key: string): Promise<void> {
  */
 export async function processUploadLink(
   url: string | null | undefined,
+  expectedUserId?: string,
 ): Promise<string | null> {
   if (!url) return null;
 
@@ -381,6 +382,9 @@ export async function processUploadLink(
 
   // Temp upload → move to permanent storage
   if (key.startsWith("temp/")) {
+    if (expectedUserId && !key.startsWith(`temp/${expectedUserId}/`)) {
+      throw new Error("UNAUTHORIZED_UPLOAD");
+    }
     try {
       return await changeFileVisibility(key);
     } catch (error: any) {
