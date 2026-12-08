@@ -34,22 +34,54 @@ export interface PresignedUrlResponse {
 // Presigned Upload URL (client → S3 direct upload)
 // ─────────────────────────────────────────────
 
+const MIME_TO_EXTENSIONS: Record<string, string[]> = {
+  "image/jpeg": [".jpg", ".jpeg"],
+  "image/jpg": [".jpg", ".jpeg"],
+  "image/png": [".png"],
+  "image/gif": [".gif"],
+  "image/webp": [".webp"],
+  "video/mp4": [".mp4"],
+  "video/webm": [".webm"],
+  "video/quicktime": [".mov"],
+  "video/mov": [".mov"],
+  "video/avi": [".avi"],
+  "video/wmv": [".wmv"],
+};
+
+function sanitizeUploadFileName(fileName: string, fileType: string): string {
+  const sanitized = fileName.replace(/[^a-zA-Z0-9.-]/g, "_");
+  const allowedExts = MIME_TO_EXTENSIONS[fileType];
+  if (!allowedExts || allowedExts.length === 0) return sanitized;
+
+  const lower = sanitized.toLowerCase();
+  if (allowedExts.some((ext) => lower.endsWith(ext))) {
+    return sanitized;
+  }
+  // Strip any mismatched extension (e.g. .html) and append the canonical one
+  const base = sanitized.replace(/\.[^.]+$/, "") || "upload";
+  return `${base}${allowedExts[0]}`;
+}
+
 export async function generatePresignedUrl(
   fileName: string,
   fileType: string,
   userId: string,
+  fileSize?: number,
 ): Promise<PresignedUrlResponse> {
   const timestamp = Date.now();
-  const sanitizedFileName = fileName.replace(/[^a-zA-Z0-9.-]/g, "_");
-  const key = `temp/${userId}/${timestamp}-${sanitizedFileName}`;
+  const safeFileName = sanitizeUploadFileName(fileName, fileType);
+  const key = `temp/${userId}/${timestamp}-${safeFileName}`;
 
   const command = new PutObjectCommand({
     Bucket: BUCKET_NAME,
     Key: key,
     ContentType: fileType,
+    ...(typeof fileSize === "number" && fileSize > 0
+      ? { ContentLength: fileSize }
+      : {}),
   });
 
-  const uploadUrl = await getSignedUrl(s3Client, command, { expiresIn: 3600 });
+  const uploadUrl = await getSignedUrl(s3Client, command, { expiresIn: 600 });
   const fileUrl = `https://${BUCKET_NAME}.s3.${env.AWS_REGION}.amazonaws.com/${key}`;
 
   return { uploadUrl, key, fileUrl };
@@ -94,7 +126,7 @@ export function sanitizeS3Url(url: string | null | undefined): string {
  */
 export function isVideoUrl(url: string | null | undefined): boolean {
   if (!url) return false;
-  return /\.(mp4|webm|mov|avi|mkv|3gp)$/i.test(url.split(/[?#]/)[0]);
+  return /\.(mp4|webm|mov|avi|mkv|3gp|flv|wmv)$/i.test(url.split(/[?#]/)[0]);
 }
 
 /**
@@ -372,10 +404,30 @@ export async function deleteFile(key: string): Promise<void> {
 export async function processUploadLink(
   url: string | null | undefined,
   expectedUserId?: string,
+  options?: { requireTempUpload?: boolean },
 ): Promise<string | null> {
   if (!url) return null;
 
   const key = safeExtractKey(url);
+
+  if (options?.requireTempUpload) {
+    if (!key || !key.startsWith("temp/")) {
+      throw new Error("UNAUTHORIZED_UPLOAD");
+    }
+    if (url.includes("://")) {
+      try {
+        const parsed = new URL(url);
+        if (!parsed.hostname.startsWith(`${BUCKET_NAME}.s3`)) {
+          throw new Error("UNAUTHORIZED_UPLOAD");
+        }
+      } catch (err) {
+        if (err instanceof Error && err.message === "UNAUTHORIZED_UPLOAD") {
+          throw err;
+        }
+        throw new Error("UNAUTHORIZED_UPLOAD");
+      }
+    }
+  }
 
   // Non-S3 or malformed URL → return sanitized version as-is
   if (!key) return sanitizeS3Url(url);

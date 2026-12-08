@@ -59,7 +59,9 @@ export async function updateCollection(
     if (data.coverImage && sanitizeS3Url(data.coverImage) !== sanitizeS3Url(existingCollection.coverImage)) {
       try {
         // Unified processor handles moved from temp, skipping non-S3, and sanitization
-        const permanentUrl = await processUploadLink(data.coverImage);
+        const permanentUrl = await processUploadLink(data.coverImage, userId, {
+          requireTempUpload: true,
+        });
         updatePayload.coverImage = permanentUrl;
 
         // Safely handle old cover image cleanup using the hardened trash helper

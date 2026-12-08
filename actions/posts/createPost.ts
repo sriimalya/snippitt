@@ -55,7 +55,9 @@ export async function createPost(data: z.input<typeof CreatePostSchema>) {
       processedImages = await Promise.all(
         images.map(async (img) => {
           try {
-            const finalUrl = await processUploadLink(img.url, userId);
+            const finalUrl = await processUploadLink(img.url, userId, {
+              requireTempUpload: true,
+            });
             if (!finalUrl) {
               throw new Error(`processUploadLink returned null for URL: ${img.url}`);
             }

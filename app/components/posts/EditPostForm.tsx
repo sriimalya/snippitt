@@ -48,16 +48,7 @@ import { VisibilityPanel } from "../general/VisibilityPanel";
 import { MediaPreviewModal } from "./MediaPreviewModal";
 import { DeleteModal } from "../general/DeleteModal";
 import { RichTextEditor } from "../general/RichTextEditor";
-
-// ─────────────────────────────────────────────────────────────────────────────
-// NEW: Helper function to detect video from signed URL (without breaking existing logic)
-// ─────────────────────────────────────────────────────────────────────────────
-const isVideoUrl = (url: string | null | undefined): boolean => {
-  if (!url) return false;
-  // Strip query parameters (X-Amz-Signature, etc.) to get clean filename
-  const cleanUrl = url.split("?")[0];
-  return /\.(mp4|webm|avi|mov|mkv|flv)$/i.test(cleanUrl);
-};
+import { isVideoUrl } from "@/lib/aws_s3";
 
 // NEW: Video component with loading state (doesn't affect existing logic)
 const VideoThumbnail = ({
@@ -223,6 +214,9 @@ const EditPostForm = () => {
   // Refs for preventing race conditions and cleanup
   const isUploadingRef = useRef(false);
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const activeUploadsRef = useRef<Map<string, Promise<FileWithMetadata | null>>>(
+    new Map(),
+  );
   const tagSearchAbortRef = useRef<AbortController | null>(null);
   const filesRef = useRef(files);
 
@@ -443,7 +437,20 @@ const EditPostForm = () => {
 
       if (newFiles.length > 0) {
         setFiles((prev) => [...prev, ...newFiles]);
-        toast.success(`${newFiles.length} file(s) added`);
+        newFiles.forEach((nf) => {
+          const p = uploadWithRetry(nf)
+            .then((uploaded) => {
+              setFiles((prev) =>
+                prev.map((f) => (f.id === nf.id ? uploaded : f)),
+              );
+              return uploaded;
+            })
+            .catch(() => null)
+            .finally(() => {
+              activeUploadsRef.current.delete(nf.id);
+            });
+          activeUploadsRef.current.set(nf.id, p);
+        });
       }
     },
     [files.length, detectFileType],
@@ -479,6 +486,7 @@ const EditPostForm = () => {
         const r = await generatePresignedUrlAction({
           fileName: fd.file!.name,
           fileType: fd.file!.type,
+          fileSize: fd.file!.size,
         });
 
         if (!r.success || !r.data) {
@@ -795,55 +803,76 @@ const EditPostForm = () => {
       }
 
       // Use createObjectURL for camera files (modern browsers handle this well)
-      accepted.forEach((file) => {
-        const preview = URL.createObjectURL(file);
+      const cameraFiles: FileWithMetadata[] = accepted.map((file, idx) => ({
+        id: `new-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`,
+        name: file.name,
+        file,
+        preview: URL.createObjectURL(file),
+        description: "",
+        uploadProgress: 0,
+        isUploaded: false,
+        isCover:
+          filesRef.current.length === 0 &&
+          idx === 0 &&
+          detectFileType(file) === "image",
+        fileType: detectFileType(file),
+        retryCount: 0,
+      }));
 
-        setFiles((prev) => [
-          ...prev,
-          {
-            id: `new-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`,
-            name: file.name,
-            file,
-            preview,
-            description: "",
-            uploadProgress: 0,
-            isUploaded: false,
-            isCover: prev.length === 0 && detectFileType(file) === "image",
-            fileType: detectFileType(file),
-            retryCount: 0,
-          },
-        ]);
+      setFiles((prev) => [...prev, ...cameraFiles]);
+      cameraFiles.forEach((cf) => {
+        const p = uploadWithRetry(cf)
+          .then((uploaded) => {
+            setFiles((prev) =>
+              prev.map((f) => (f.id === cf.id ? uploaded : f)),
+            );
+            return uploaded;
+          })
+          .catch(() => null)
+          .finally(() => {
+            activeUploadsRef.current.delete(cf.id);
+          });
+        activeUploadsRef.current.set(cf.id, p);
       });
 
-      toast.success(`${accepted.length} file(s) added`);
       e.target.value = "";
     },
     [files.length, detectFileType],
   );
 
   const removeFile = useCallback((index: number) => {
+    const target = filesRef.current[index];
+    if (!target) return;
+
+    // Abort upload if in progress
+    if (!target.isUploaded && abortControllersRef.current.has(target.id)) {
+      abortControllersRef.current.get(target.id)?.abort();
+      abortControllersRef.current.delete(target.id);
+    }
+    activeUploadsRef.current.delete(target.id);
+
+    if (!target.isUploaded && target.preview.startsWith("blob:")) {
+      URL.revokeObjectURL(target.preview);
+    }
+
+    const willAutoSelectCover =
+      target.isCover &&
+      filesRef.current.some((f, i) => i !== index && f.fileType === "image");
+
     setFiles((prev) => {
-      const next = [...prev];
-      const removed = next.splice(index, 1)[0];
-
-      // Abort upload if in progress
-      if (!removed.isUploaded && abortControllersRef.current.has(removed.id)) {
-        abortControllersRef.current.get(removed.id)?.abort();
-        abortControllersRef.current.delete(removed.id);
-      }
-
-      if (!removed.isUploaded && removed.preview.startsWith("blob:"))
-        URL.revokeObjectURL(removed.preview);
-
-      if (removed.isCover) {
+      const next = prev.filter((_, i) => i !== index);
+      if (target.isCover) {
         const fi = next.findIndex((f) => f.fileType === "image");
         if (fi !== -1) {
-          next[fi].isCover = true;
-          toast.info("New cover auto-selected");
+          next[fi] = { ...next[fi], isCover: true };
         }
       }
       return next;
     });
+
+    if (willAutoSelectCover) {
+      toast.info("New cover auto-selected");
+    }
     toast.success("File removed");
   }, []);
 
@@ -911,8 +940,24 @@ const EditPostForm = () => {
       return;
     }
 
+    // Wait for any in-flight background uploads first
+    const inFlight = Array.from(activeUploadsRef.current.values());
+    let resolvedInFlight: FileWithMetadata[] = [];
+    if (inFlight.length > 0) {
+      const results = await Promise.all(inFlight);
+      resolvedInFlight = results.filter(
+        (r): r is FileWithMetadata => r !== null,
+      );
+    }
+
+    let currentFilesForSubmit = filesRef.current.map(
+      (f) => resolvedInFlight.find((r) => r.id === f.id) || f,
+    );
+
     // Check for files with upload errors
-    const failedUploads = files.filter((f) => f.uploadError && !f.isUploaded);
+    const failedUploads = currentFilesForSubmit.filter(
+      (f) => f.uploadError && !f.isUploaded,
+    );
     if (failedUploads.length > 0) {
       toast.error(
         `${failedUploads.length} file(s) failed to upload. Please retry them before saving.`,
@@ -920,13 +965,11 @@ const EditPostForm = () => {
       return;
     }
 
-    let currentFilesForSubmit = files;
-    const pending = files.filter((f) => !f.isUploaded && f.file !== null);
+    const pending = currentFilesForSubmit.filter(
+      (f) => !f.isUploaded && f.file !== null,
+    );
 
     if (pending.length) {
-      const confirmed = await confirmUpload(pending.length);
-      if (!confirmed) return;
-
       const uploadedFiles = await uploadFiles();
       if (!uploadedFiles) {
         toast.error(
@@ -935,7 +978,6 @@ const EditPostForm = () => {
         return;
       }
 
-      // Check again for any failed uploads after batch upload
       const stillFailed = uploadedFiles.filter((f) => f.uploadError);
       if (stillFailed.length > 0) {
         toast.error(
@@ -1013,15 +1055,19 @@ const EditPostForm = () => {
           if (f.preview.startsWith("blob:")) URL.revokeObjectURL(f.preview);
         });
 
-        // Update local state with fresh signed URLs
+        // Update local state with fresh signed URLs (clean filename, no ?X-Amz-... query string)
         const updatedPost = result.data;
         if (updatedPost.images) {
           setFiles(
-            updatedPost.images.map((img) => {
+            updatedPost.images.map((img, idx) => {
+              const rawName =
+                img.url.split("?")[0].split("/").pop() || `file-${idx + 1}`;
+              const extractedName =
+                rawName.split("-").slice(2).join("-") || rawName;
               const isVideo = isVideoUrl(img.url);
               return {
                 id: img.id,
-                name: img.url.split("/").pop() || "image",
+                name: extractedName,
                 file: null,
                 preview: img.url,
                 description: img.description || "",

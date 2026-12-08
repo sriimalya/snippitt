@@ -136,6 +136,9 @@ const CreatePostForm = () => {
   const cameraPhotoRef = useRef<HTMLInputElement>(null);
   const cameraVideoRef = useRef<HTMLInputElement>(null);
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const activeUploadsRef = useRef<Map<string, Promise<FileWithMetadata | null>>>(
+    new Map(),
+  );
   const filesRef = useRef(files);
 
   useEffect(() => {
@@ -194,93 +197,6 @@ const CreatePostForm = () => {
     [],
   );
 
-  const appendAcceptedFiles = useCallback(
-    (accepted: File[]) => {
-      if (!accepted.length) return;
-      setFiles((prev) => {
-        if (prev.length + accepted.length > MAX_FILES) {
-          toast.error(`Maximum ${MAX_FILES} files allowed`);
-          return prev;
-        }
-        const hasExistingCover = prev.some((f) => f.isCover);
-        let assignedCover = hasExistingCover;
-        const newFiles: FileWithMetadata[] = accepted.map((f) => {
-          const type = detectFileType(f);
-          const shouldBeCover = !assignedCover && type === "image";
-          if (shouldBeCover) assignedCover = true;
-          return {
-            id: `new-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`,
-            name: f.name,
-            file: f,
-            preview: URL.createObjectURL(f),
-            description: "",
-            uploadProgress: 0,
-            isUploaded: false,
-            isCover: shouldBeCover,
-            fileType: type,
-            retryCount: 0,
-          };
-        });
-        return [...prev, ...newFiles];
-      });
-    },
-    [detectFileType],
-  );
-
-  const onDrop = useCallback(
-    (accepted: File[], rejected: any[]) => {
-      if (rejected.length > 0) {
-        rejected.forEach(({ file, errors }) => {
-          errors.forEach((err: any) => {
-            if (err.code === "file-too-large")
-              toast.error(`"${file.name}" is too large. Max ${MAX_SIZE_MB}MB`);
-            if (err.code === "file-invalid-type")
-              toast.error(`"${file.name}" is an unsupported file type`);
-          });
-        });
-      }
-      appendAcceptedFiles(accepted);
-    },
-    [appendAcceptedFiles],
-  );
-
-  const handleCameraCapture = useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      if (!e.target.files?.length) return;
-      const accepted: File[] = [];
-      Array.from(e.target.files).forEach((file) => {
-        if (file.size > MAX_SIZE_MB * 1024 * 1024) {
-          toast.error(`"${file.name}" is too large. Max ${MAX_SIZE_MB}MB`);
-          return;
-        }
-        if (!file.type.startsWith("image/") && !file.type.startsWith("video/")) {
-          toast.error(`"${file.name}" is an unsupported file type`);
-          return;
-        }
-        accepted.push(file);
-      });
-      appendAcceptedFiles(accepted);
-      e.target.value = "";
-    },
-    [appendAcceptedFiles],
-  );
-
-  const { getRootProps, getInputProps, isDragActive } = useDropzone({
-    onDrop,
-    disabled: isSubmitting,
-    accept: {
-      "image/jpeg": [".jpeg", ".jpg"],
-      "image/png": [".png"],
-      "image/gif": [".gif"],
-      "image/webp": [".webp"],
-      "video/mp4": [".mp4"],
-      "video/webm": [".webm"],
-      "video/quicktime": [".mov"],
-    },
-    multiple: true,
-    maxSize: MAX_SIZE_MB * 1024 * 1024,
-  });
-
   const uploadSingleFile = useCallback(
     async (fd: FileWithMetadata, retryAttempt = 0): Promise<FileWithMetadata> => {
       const abortController = new AbortController();
@@ -289,6 +205,7 @@ const CreatePostForm = () => {
         const r = await generatePresignedUrlAction({
           fileName: fd.file!.name,
           fileType: fd.file!.type,
+          fileSize: fd.file!.size,
         });
         if (!r.success || !r.data)
           throw new Error(r.message || "Failed to get upload URL");
@@ -375,6 +292,132 @@ const CreatePostForm = () => {
     [uploadSingleFile],
   );
 
+  const startBackgroundUpload = useCallback(
+    (fd: FileWithMetadata): Promise<FileWithMetadata | null> => {
+      const promise = uploadWithRetry(fd)
+        .then((uploaded) => {
+          setFiles((prev) =>
+            prev.map((f) => (f.id === fd.id ? uploaded : f)),
+          );
+          return uploaded;
+        })
+        .catch((err: any) => {
+          if (err?.message !== "Upload cancelled") {
+            setFiles((prev) =>
+              prev.map((f) =>
+                f.id === fd.id
+                  ? {
+                      ...f,
+                      uploadError: err?.message || "Upload failed",
+                      uploadProgress: 0,
+                    }
+                  : f,
+              ),
+            );
+          }
+          return null;
+        })
+        .finally(() => {
+          activeUploadsRef.current.delete(fd.id);
+        });
+
+      activeUploadsRef.current.set(fd.id, promise);
+      return promise;
+    },
+    [uploadWithRetry],
+  );
+
+  const appendAcceptedFiles = useCallback(
+    (accepted: File[]) => {
+      if (!accepted.length) return;
+      const currentFiles = filesRef.current;
+      if (currentFiles.length + accepted.length > MAX_FILES) {
+        toast.error(`Maximum ${MAX_FILES} files allowed`);
+        return;
+      }
+
+      const hasExistingCover = currentFiles.some((f) => f.isCover);
+      let assignedCover = hasExistingCover;
+      const newFiles: FileWithMetadata[] = accepted.map((f) => {
+        const type = detectFileType(f);
+        const shouldBeCover = !assignedCover && type === "image";
+        if (shouldBeCover) assignedCover = true;
+        return {
+          id: `new-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`,
+          name: f.name,
+          file: f,
+          preview: URL.createObjectURL(f),
+          description: "",
+          uploadProgress: 0,
+          isUploaded: false,
+          isCover: shouldBeCover,
+          fileType: type,
+          retryCount: 0,
+        };
+      });
+
+      setFiles((prev) => [...prev, ...newFiles]);
+      newFiles.forEach((nf) => {
+        startBackgroundUpload(nf);
+      });
+    },
+    [detectFileType, startBackgroundUpload],
+  );
+
+  const onDrop = useCallback(
+    (accepted: File[], rejected: any[]) => {
+      if (rejected.length > 0) {
+        rejected.forEach(({ file, errors }) => {
+          errors.forEach((err: any) => {
+            if (err.code === "file-too-large")
+              toast.error(`"${file.name}" is too large. Max ${MAX_SIZE_MB}MB`);
+            if (err.code === "file-invalid-type")
+              toast.error(`"${file.name}" is an unsupported file type`);
+          });
+        });
+      }
+      appendAcceptedFiles(accepted);
+    },
+    [appendAcceptedFiles],
+  );
+
+  const handleCameraCapture = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      if (!e.target.files?.length) return;
+      const accepted: File[] = [];
+      Array.from(e.target.files).forEach((file) => {
+        if (file.size > MAX_SIZE_MB * 1024 * 1024) {
+          toast.error(`"${file.name}" is too large. Max ${MAX_SIZE_MB}MB`);
+          return;
+        }
+        if (!file.type.startsWith("image/") && !file.type.startsWith("video/")) {
+          toast.error(`"${file.name}" is an unsupported file type`);
+          return;
+        }
+        accepted.push(file);
+      });
+      appendAcceptedFiles(accepted);
+      e.target.value = "";
+    },
+    [appendAcceptedFiles],
+  );
+
+  const { getRootProps, getInputProps, isDragActive } = useDropzone({
+    onDrop,
+    disabled: isSubmitting,
+    accept: {
+      "image/jpeg": [".jpeg", ".jpg"],
+      "image/png": [".png"],
+      "image/gif": [".gif"],
+      "image/webp": [".webp"],
+      "video/mp4": [".mp4"],
+      "video/webm": [".webm"],
+      "video/quicktime": [".mov"],
+    },
+    multiple: true,
+    maxSize: MAX_SIZE_MB * 1024 * 1024,
+  });
+
   const submitPost = async (asDraft: boolean) => {
     const trimmedTitle = formData.title.trim();
     if (!trimmedTitle) {
@@ -396,45 +439,28 @@ const CreatePostForm = () => {
     setSubmittingMode(asDraft ? "draft" : "publish");
     setIsSubmitting(true);
 
-    let finalFiles = files;
-    const pendingFiles = files.filter((f) => !f.isUploaded && f.file !== null);
+    // Wait for any background uploads that are still in flight
+    const inFlight = Array.from(activeUploadsRef.current.values());
+    let resolvedInFlight: FileWithMetadata[] = [];
+    if (inFlight.length > 0) {
+      const results = await Promise.all(inFlight);
+      resolvedInFlight = results.filter(
+        (r): r is FileWithMetadata => r !== null,
+      );
+    }
 
-    if (pendingFiles.length > 0) {
-      try {
-        const uploadResults = await Promise.allSettled(
-          pendingFiles.map((fd) => uploadWithRetry(fd)),
-        );
-        const successful: FileWithMetadata[] = [];
-        uploadResults.forEach((res) => {
-          if (res.status === "fulfilled") successful.push(res.value);
-        });
+    let finalFiles = filesRef.current.map(
+      (f) => resolvedInFlight.find((r) => r.id === f.id) || f,
+    );
 
-        if (successful.length !== pendingFiles.length) {
-          toast.error(
-            "Some files failed to upload. Please remove or retry them.",
-          );
-          setIsSubmitting(false);
-          setFiles((prev) =>
-            prev.map((f) => {
-              const uploaded = successful.find((s) => s.id === f.id);
-              if (uploaded) return uploaded;
-              return f.isUploaded
-                ? f
-                : { ...f, uploadError: "Upload failed", uploadProgress: 0 };
-            }),
-          );
-          return;
-        }
+    const failedOrPending = finalFiles.filter(
+      (f) => !f.isUploaded && f.file !== null,
+    );
 
-        finalFiles = files.map(
-          (f) => successful.find((s) => s.id === f.id) || f,
-        );
-        setFiles(finalFiles);
-      } catch {
-        toast.error("Upload system error. Please try again.");
-        setIsSubmitting(false);
-        return;
-      }
+    if (failedOrPending.length > 0) {
+      toast.error("Some files failed to upload. Please remove or retry them.");
+      setIsSubmitting(false);
+      return;
     }
 
     try {
@@ -531,6 +557,7 @@ const CreatePostForm = () => {
       abortControllersRef.current.get(id)?.abort();
       abortControllersRef.current.delete(id);
     }
+    activeUploadsRef.current.delete(id);
 
     setFiles((prev) => {
       const newFiles = prev.filter((f) => f.id !== id);
@@ -552,12 +579,12 @@ const CreatePostForm = () => {
   const retrySingleFile = async (id: string) => {
     const target = files.find((f) => f.id === id);
     if (!target || !target.file) return;
-    try {
-      const resetFile = { ...target, retryCount: 0, uploadError: undefined };
-      const uploaded = await uploadWithRetry(resetFile);
-      setFiles((prev) => prev.map((f) => (f.id === id ? uploaded : f)));
+    const resetFile = { ...target, retryCount: 0, uploadError: undefined };
+    setFiles((prev) => prev.map((f) => (f.id === id ? resetFile : f)));
+    const uploaded = await startBackgroundUpload(resetFile);
+    if (uploaded) {
       toast.success(`"${target.name}" uploaded`);
-    } catch {
+    } else {
       toast.error(`Failed to upload "${target.name}"`);
     }
   };
@@ -802,16 +829,19 @@ const CreatePostForm = () => {
                             <Trash2 size={13} />
                           </button>
 
-                          {file.uploadProgress > 0 &&
-                            file.uploadProgress < 100 &&
-                            !file.uploadError && (
+                          {!file.isUploaded && !file.uploadError && (
+                            <>
+                              <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-black/60 text-white text-[10px] font-semibold tabular-nums pointer-events-none">
+                                Uploading {file.uploadProgress}%
+                              </span>
                               <div className="absolute inset-x-0 bottom-0 h-1.5 bg-gray-200">
                                 <div
                                   className="h-full bg-indigo-600 transition-all"
                                   style={{ width: `${file.uploadProgress}%` }}
                                 />
                               </div>
-                            )}
+                            </>
+                          )}
 
                           {file.uploadError && (
                             <div className="absolute inset-0 bg-black/55 flex flex-col items-center justify-center gap-2 p-2 text-center">

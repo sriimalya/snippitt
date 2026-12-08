@@ -69,7 +69,9 @@ export async function updateUserProfile(input: z.infer<typeof UpdateProfileSchem
     if (validatedData.avatar && sanitizeS3Url(validatedData.avatar) !== sanitizeS3Url(currentUser.avatar)) {
       try {
         // Unified processor handles move from temp and sanitization
-        const permanentUrl = await processUploadLink(validatedData.avatar);
+        const permanentUrl = await processUploadLink(validatedData.avatar, userId, {
+          requireTempUpload: true,
+        });
         updatePayload.avatar = permanentUrl;
 
         // Safely handle old avatar cleanup using the hardened trash helper

@@ -120,7 +120,9 @@ export async function updatePost(input: UpdatePostInput) {
     const processedNewImages = await Promise.all(
       newImages.map(async (img) => {
         try {
-          const finalUrl = await processUploadLink(img.url, userId);
+          const finalUrl = await processUploadLink(img.url, userId, {
+            requireTempUpload: true,
+          });
           if (!finalUrl) {
             throw new Error(
               `processUploadLink returned null for URL: ${img.url}`,

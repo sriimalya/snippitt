@@ -87,7 +87,9 @@ export async function updateUserAvatar(tempUrl: string) {
     // 1. Move from temp/ → uploads/ and get clean permanent URL
     //    processUploadLink returns the permanent URL (no ?X-Amz-Signature suffix)
     //    This is what gets stored in the DB.
-    const permanentUrl = await processUploadLink(tempUrl);
+    const permanentUrl = await processUploadLink(tempUrl, session.id, {
+      requireTempUpload: true,
+    });
 
     if (!permanentUrl) {
       return {

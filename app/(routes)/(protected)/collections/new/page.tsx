@@ -3,7 +3,7 @@
 import React, { useState, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { createCollection } from "@/actions/collection";
-import { generatePresignedUrlAction } from "@/actions/upload";
+import { uploadFileToS3 } from "@/lib/client-upload";
 import { toast } from "sonner";
 import {
   FolderPlus,
@@ -73,6 +73,18 @@ export default function NewCollectionPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState("");
+  const [uploadedCoverUrl, setUploadedCoverUrl] = useState<string | null>(null);
+  const uploadPromiseRef = useRef<Promise<string> | null>(null);
+  const uploadAbortRef = useRef<AbortController | null>(null);
+
+  React.useEffect(() => {
+    return () => {
+      uploadAbortRef.current?.abort();
+      if (previewUrl && previewUrl.startsWith("blob:")) {
+        URL.revokeObjectURL(previewUrl);
+      }
+    };
+  }, [previewUrl]);
   const [errors, setErrors] = useState({
     name: "",
   });
@@ -91,29 +103,47 @@ export default function NewCollectionPage() {
     return true;
   };
 
-  const handleImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const selectCoverFile = (file: File) => {
     if (file.size > 5 * 1024 * 1024)
       return toast.error("Image must be less than 5MB");
 
+    uploadAbortRef.current?.abort();
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
+
+    if (previewUrl && previewUrl.startsWith("blob:")) {
+      URL.revokeObjectURL(previewUrl);
+    }
+
     setSelectedFile(file);
-    const objectUrl = URL.createObjectURL(file);
-    setPreviewUrl(objectUrl);
+    setPreviewUrl(URL.createObjectURL(file));
+    setUploadedCoverUrl(null);
+
+    const p = uploadFileToS3(file, controller.signal)
+      .then((fileUrl) => {
+        setUploadedCoverUrl(fileUrl);
+        return fileUrl;
+      })
+      .catch((err) => {
+        if (err?.name !== "AbortError") {
+          toast.error("Cover image upload failed. Please try selecting it again.");
+        }
+        throw err;
+      });
+    uploadPromiseRef.current = p;
+  };
+
+  const handleImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    selectCoverFile(file);
   };
 
   const handleCameraCapture = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 5 * 1024 * 1024)
-      return toast.error("Image must be less than 5MB");
-
-    setSelectedFile(file);
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      setPreviewUrl(reader.result as string);
-    };
-    reader.readAsDataURL(file);
+    selectCoverFile(file);
+    e.target.value = "";
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -125,23 +155,13 @@ export default function NewCollectionPage() {
 
     try {
       if (selectedFile) {
-        const toastId = toast.loading("Uploading cover image...");
-        const res = await generatePresignedUrlAction({
-          fileName: selectedFile.name,
-          fileType: selectedFile.type,
-        });
-
-        if (!res.success || !res.data) throw new Error(res.message);
-
-        const uploadRes = await fetch(res.data.uploadUrl, {
-          method: "PUT",
-          body: selectedFile,
-          headers: { "Content-Type": selectedFile.type },
-        });
-
-        if (!uploadRes.ok) throw new Error("S3 Upload failed");
-        finalCoverUrl = res.data.fileUrl;
-        toast.dismiss(toastId);
+        if (uploadedCoverUrl) {
+          finalCoverUrl = uploadedCoverUrl;
+        } else if (uploadPromiseRef.current) {
+          finalCoverUrl = await uploadPromiseRef.current;
+        } else {
+          finalCoverUrl = await uploadFileToS3(selectedFile);
+        }
       }
 
       const createRes = await createCollection({

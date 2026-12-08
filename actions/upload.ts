@@ -7,9 +7,12 @@ import { generatePresignedUrl as generateS3PresignedUrl} from "@/lib/aws_s3";
 import { headers } from "next/headers";
 import { checkRateLimit } from "@/lib/ratelimit";
 
+const MAX_UPLOAD_SIZE_BYTES = 10 * 1024 * 1024; // 10MB
+
 export interface GeneratePresignedUrlInput {
   fileName: string;
   fileType: string;
+  fileSize?: number;
 }
 
 export interface PresignedUrlResponse {
@@ -19,7 +22,7 @@ export interface PresignedUrlResponse {
 }
 
 export async function generatePresignedUrlAction(
-  input: { fileName: string; fileType: string }
+  input: GeneratePresignedUrlInput
 ): Promise<{
   success: boolean;
   message: string;
@@ -52,7 +55,7 @@ export async function generatePresignedUrlAction(
       };
     }
 
-    const { fileName, fileType } = input;
+    const { fileName, fileType, fileSize } = input;
 
     if (!fileName || !fileType) {
       return {
@@ -60,6 +63,16 @@ export async function generatePresignedUrlAction(
         message: "fileName and fileType are required",
         code: "MISSING_FILE_NAME_OR_FILE_TYPE",
       };
+    }
+
+    if (typeof fileSize === "number") {
+      if (!Number.isFinite(fileSize) || fileSize <= 0 || fileSize > MAX_UPLOAD_SIZE_BYTES) {
+        return {
+          success: false,
+          message: "File size must be between 1 byte and 10MB",
+          code: "INVALID_FILE_SIZE",
+        };
+      }
     }
 
     // Validate file type
@@ -89,7 +102,8 @@ export async function generatePresignedUrlAction(
     const presignedData = await generateS3PresignedUrl(
       fileName,    // string
       fileType,    // string  
-      session.user.id // string
+      session.user.id, // string
+      fileSize     // number | undefined
     );
 
     return {

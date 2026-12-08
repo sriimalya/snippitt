@@ -84,7 +84,7 @@ export async function deletePost(postId: string): Promise<{
       await Promise.allSettled(keysToDelete.map((key) => deleteFile(key)));
     };
 
-    cleanupS3();
+    await cleanupS3();
 
     return {
       success: true,

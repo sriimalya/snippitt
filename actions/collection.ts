@@ -40,7 +40,9 @@ export async function createCollection(input: string | {
     let coverImage: string | null = null;
     if (rawCoverImage) {
       try {
-        coverImage = await processUploadLink(rawCoverImage);
+        coverImage = await processUploadLink(rawCoverImage, session.id, {
+          requireTempUpload: true,
+        });
       } catch (error: any) {
         if (error.message === "SOURCE_MISSING") {
           return {
